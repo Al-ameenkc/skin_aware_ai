@@ -27,10 +27,12 @@ function ChatPageInner() {
 
 export default function ChatPage() {
   return (
-    <main className="mx-auto w-full min-w-0 max-w-7xl px-4 py-4 sm:px-6 sm:py-8">
-      <BackToHomeButton className="mb-3 sm:mb-5" />
+    <main className="mx-auto flex w-full min-w-0 max-w-7xl flex-1 flex-col px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-6 sm:pb-8 sm:pt-6">
+      <BackToHomeButton className="mb-2 shrink-0 sm:mb-4" />
       <Suspense fallback={<p className="text-sm text-[#6a4a50]">Loading chat…</p>}>
-        <ChatPageInner />
+        <div className="flex min-h-0 flex-1 flex-col">
+          <ChatPageInner />
+        </div>
       </Suspense>
     </main>
   );

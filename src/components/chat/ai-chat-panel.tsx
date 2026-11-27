@@ -17,8 +17,15 @@ import {
 import { BrandLogo } from "@/components/brand-logo";
 import { CustomSelect } from "@/components/custom-select";
 import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
+import { LazyAnalysisImage } from "@/components/chat/lazy-analysis-image";
 import { MarkdownMessage } from "@/components/chat/markdown-message";
 import { analysisRecordToChatMessages, type AnalysisRecord } from "@/lib/analysis-format";
+import {
+  getCachedHistoryList,
+  getCachedTranscript,
+  setCachedHistoryList,
+  setCachedTranscript,
+} from "@/lib/chat-cache";
 import { pickThreeRandomFromPool } from "@/lib/chat-suggestion-prompts";
 import {
   fileToJpegDataUrl,
@@ -30,8 +37,10 @@ import { getBrowserSupabase } from "@/lib/supabase";
 type Message = {
   role: "user" | "assistant";
   text: string;
-  /** Data URL shown with this user message after send */
+  /** Immediate preview (e.g. just uploaded) */
   imageSrc?: string;
+  /** Lazy-load photo from analyses after text is shown */
+  analysisId?: string;
 };
 
 type HistoryEntry = {
@@ -59,12 +68,18 @@ type AiChatPanelProps = {
   initialConversationId?: string | null;
 };
 
-async function fetchHistoryEntries(): Promise<HistoryEntry[]> {
+async function fetchHistoryEntries(opts?: { bypassCache?: boolean }): Promise<HistoryEntry[]> {
   const supabase = getBrowserSupabase();
   const {
     data: { session },
   } = await supabase.auth.getSession();
   if (!session) return [];
+
+  const cacheKey = session.user.id;
+  if (!opts?.bypassCache) {
+    const cached = getCachedHistoryList<HistoryEntry[]>(cacheKey);
+    if (cached?.length) return cached;
+  }
 
   const headers = { Authorization: `Bearer ${session.access_token}` };
   const [anRes, convRes] = await Promise.all([
@@ -99,7 +114,9 @@ async function fetchHistoryEntries(): Promise<HistoryEntry[]> {
     })),
   ].sort((a, b) => b.sortTime - a.sortTime);
 
-  return merged.slice(0, 35);
+  const result = merged.slice(0, 35);
+  setCachedHistoryList(cacheKey, result);
+  return result;
 }
 
 export function AiChatPanel({ onRequireLogin, initialConversationId = null }: AiChatPanelProps) {
@@ -121,6 +138,7 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
   const [conversationId, setConversationId] = useState<string | null>(initialConversationId ?? null);
   const [welcomeFirstName, setWelcomeFirstName] = useState<string | null>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const prevConversationUrlRef = useRef<string | null>(null);
   const [composerPreviewUrl, setComposerPreviewUrl] = useState<string | null>(null);
@@ -161,7 +179,7 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
   }, []);
 
   const refreshHistory = useCallback(async () => {
-    setHistoryItems(await fetchHistoryEntries());
+    setHistoryItems(await fetchHistoryEntries({ bypassCache: true }));
   }, []);
 
   useEffect(() => {
@@ -230,14 +248,21 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
 
     let cancelled = false;
     void (async () => {
+      const cached = getCachedTranscript(id);
+      if (cached?.length && !cancelled) {
+        setMessages(cached as Message[]);
+        setLoading(false);
+      } else if (!cancelled) {
+        setLoading(true);
+      }
+      setError(null);
+
       const supabase = getBrowserSupabase();
       const {
         data: { session },
       } = await supabase.auth.getSession();
       if (!session || cancelled) return;
 
-      setLoading(true);
-      setError(null);
       try {
         const res = await fetch(`/api/chat-transcript?conversationId=${encodeURIComponent(id)}`, {
           headers: { Authorization: `Bearer ${session.access_token}` },
@@ -245,12 +270,14 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
         const json = (await res.json()) as { messages?: Message[]; error?: string };
         if (!res.ok) {
           if (!cancelled) {
-            setMessages([]);
+            if (!cached?.length) setMessages([]);
             setError(json.error ?? "Could not load this conversation.");
           }
           return;
         }
-        if (!cancelled) setMessages(json.messages ?? []);
+        const next = json.messages ?? [];
+        setCachedTranscript(id, next);
+        if (!cancelled) setMessages(next);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -262,7 +289,10 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
   }, [initialConversationId]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    // Scroll the transcript itself (scrollIntoView often scrolls the wrong parent on mobile).
+    container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
   }, [messages, loading]);
 
   useEffect(() => {
@@ -425,7 +455,11 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
           setConversationId(analyzePayload.conversationId);
           router.replace(`/chat?conversation=${encodeURIComponent(analyzePayload.conversationId)}`, { scroll: false });
         }
-        setMessages((prev) => [...prev, { role: "assistant", text: analyzePayload.assistantMarkdown! }]);
+        setMessages((prev) => {
+          const next = [...prev, { role: "assistant" as const, text: analyzePayload.assistantMarkdown! }];
+          if (analyzePayload.conversationId) setCachedTranscript(analyzePayload.conversationId, next);
+          return next;
+        });
         await refreshHistory();
         return;
       }
@@ -454,7 +488,11 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
         router.replace(`/chat?conversation=${encodeURIComponent(payload.conversationId)}`, { scroll: false });
       }
 
-      setMessages((prev) => [...prev, { role: "assistant", text: payload.reply ?? "" }]);
+      setMessages((prev) => {
+        const next = [...prev, { role: "assistant" as const, text: payload.reply ?? "" }];
+        if (payload.conversationId) setCachedTranscript(payload.conversationId, next);
+        return next;
+      });
       await refreshHistory();
     } finally {
       setLoading(false);
@@ -521,8 +559,8 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
   };
 
   return (
-    <div className="relative flex min-h-0 w-full min-w-0 flex-col [min-height:min(70vh,calc(100dvh-6rem))] max-h-[calc(100dvh-5rem)] sm:max-h-[calc(100dvh-9rem)]">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 gap-y-3 pb-3 sm:flex-nowrap sm:gap-4">
+    <div className="relative flex h-[calc(100dvh-6.5rem)] w-full min-w-0 flex-col sm:h-[calc(100dvh-9rem)]">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 gap-y-3 pb-2 sm:flex-nowrap sm:gap-4 sm:pb-3">
         <BrandLogo className="min-w-0 shrink-0" />
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
@@ -577,31 +615,41 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
         </div>
       )}
 
-      <div className="scrollbar-hide min-h-0 min-h-[8rem] flex-1 overflow-y-auto overscroll-contain rounded-2xl border border-white/70 bg-white/62 px-2 py-3 sm:min-h-0 sm:px-3">
+      <div
+        ref={messagesContainerRef}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain rounded-2xl border border-white/70 bg-white/62 px-2 py-3 [scrollbar-gutter:stable] [scrollbar-width:thin] sm:px-3 sm:scrollbar-hide"
+      >
         {messages.map((message, index) => (
           <article
             key={`${message.role}-${index}`}
-            className={`mb-3 rounded-2xl px-4 py-3 transition duration-200 ease-out hover:scale-[1.005] ${
+            className={`mb-3 rounded-2xl px-3 py-3 sm:px-4 ${
               message.role === "user"
-                ? "ml-auto max-w-[min(92%,20rem)] bg-[#6f3f45] text-white hover:shadow-lg sm:max-w-[min(88%,22rem)]"
-                : "max-w-[92%] border border-white/70 bg-white/95 text-[#5d3c42] hover:border-[#e8c4d0] hover:shadow-md sm:max-w-[88%]"
+                ? "ml-auto max-w-[min(94%,20rem)] bg-[#6f3f45] text-white sm:max-w-[min(88%,22rem)]"
+                : "w-full max-w-[min(100%,42rem)] border border-white/70 bg-white/95 text-[#5d3c42] sm:max-w-[92%]"
             }`}
           >
             {message.role === "user" ? (
-              <div className="space-y-2">
+              <div className="min-w-0 space-y-2">
                 {message.imageSrc ? (
+                  // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={message.imageSrc}
                     alt="Your skin photo"
+                    loading="lazy"
+                    decoding="async"
                     className="max-h-60 w-full max-w-[min(100%,260px)] rounded-xl object-cover object-center shadow-md ring-1 ring-white/25"
                   />
+                ) : message.analysisId ? (
+                  <LazyAnalysisImage analysisId={message.analysisId} />
                 ) : null}
-                <p className="whitespace-pre-wrap text-sm">{message.text}</p>
+                <p className="whitespace-pre-wrap break-words text-sm [overflow-wrap:anywhere]">{message.text}</p>
               </div>
             ) : (
-              <div className="flex gap-2">
+              <div className="flex min-w-0 gap-2">
                 <Flower2 className="mt-0.5 h-4 w-4 shrink-0 text-[#d88ca9]" aria-hidden />
-                <MarkdownMessage content={message.text} />
+                <div className="min-w-0 flex-1">
+                  <MarkdownMessage content={message.text} />
+                </div>
               </div>
             )}
           </article>
@@ -611,13 +659,16 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
             <ChatTypingIndicator />
           </div>
         )}
-        <div ref={bottomRef} />
+        <div ref={bottomRef} className="h-3 shrink-0" aria-hidden />
       </div>
 
       <div className="relative z-10 mt-2 flex min-w-0 shrink-0 touch-manipulation flex-col gap-2 sm:mt-3 sm:flex-row sm:items-end sm:gap-3">
         <button
           type="button"
-          onClick={() => setSidebarOpen(true)}
+          onClick={() => {
+            setSidebarOpen(true);
+            void refreshHistory();
+          }}
           className="group/toggle mb-0 flex h-11 w-11 shrink-0 items-center justify-center self-start rounded-full border border-white/70 bg-white/90 text-[#6f3f45] shadow-md transition duration-300 ease-out hover:scale-105 hover:border-[#e8c4d0] hover:bg-white hover:shadow-lg active:scale-95 sm:mb-[5px]"
           title="Conversation history"
         >

@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { MessageCircle, Sparkles } from "lucide-react";
 import { BackToHomeButton } from "@/components/back-to-home-button";
 import { normalizeDetectedConditions } from "@/lib/analysis-format";
+import { getCachedHistoryList, setCachedHistoryList } from "@/lib/chat-cache";
 import { getBrowserSupabase } from "@/lib/supabase";
 
 type AnalysisItem = {
@@ -19,6 +20,11 @@ type ConversationRow = {
   title: string;
   updated_at: string;
   created_at: string;
+};
+
+type HistoryPageCache = {
+  analyses: AnalysisItem[];
+  conversations: ConversationRow[];
 };
 
 export default function HistoryPage() {
@@ -43,7 +49,16 @@ export default function HistoryPage() {
         return;
       }
 
-      setLoading(true);
+      const pageCacheKey = `history-page:${session.user.id}`;
+      const cached = getCachedHistoryList<HistoryPageCache>(pageCacheKey);
+      if (cached) {
+        setAnalyses(cached.analyses);
+        setConversations(cached.conversations);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+
       const headers = { Authorization: `Bearer ${session.access_token}` };
 
       const [anRes, convRes] = await Promise.all([
@@ -59,8 +74,13 @@ export default function HistoryPage() {
       if (!convRes.ok) errs.push(convPayload.error ?? "Could not load conversations.");
       setError(errs.length ? errs.join(" ") : null);
 
-      setAnalyses(anRes.ok ? (anPayload.analyses ?? []) : []);
-      setConversations(convRes.ok ? (convPayload.conversations ?? []) : []);
+      const nextAnalyses = anRes.ok ? (anPayload.analyses ?? []) : [];
+      const nextConversations = convRes.ok ? (convPayload.conversations ?? []) : [];
+      setAnalyses(nextAnalyses);
+      setConversations(nextConversations);
+      if (anRes.ok && convRes.ok) {
+        setCachedHistoryList(pageCacheKey, { analyses: nextAnalyses, conversations: nextConversations });
+      }
 
       setLoading(false);
     };

@@ -13,13 +13,23 @@ export async function GET(request: NextRequest, { params }: Params) {
 
   const { id } = await params;
   const supabase = getSupabaseForUser(token);
+  // Omit image_url — often a multi-MB data URL; load via /image when needed.
   const { data, error } = await supabase
     .from("analyses")
-    .select("*, recommendations(*)")
+    .select(
+      "id, created_at, detected_conditions, raw_model_output, confidence, user_id, recommendations(morning_routine, evening_routine, caution_notes)",
+    )
     .eq("id", id)
     .eq("user_id", user.id)
     .single();
 
   if (error) return NextResponse.json({ error: error.message }, { status: 404 });
-  return NextResponse.json({ analysis: data });
+  return NextResponse.json(
+    { analysis: data },
+    {
+      headers: {
+        "Cache-Control": "private, max-age=60, stale-while-revalidate=300",
+      },
+    },
+  );
 }
