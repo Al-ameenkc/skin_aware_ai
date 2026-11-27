@@ -20,6 +20,11 @@ import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
 import { MarkdownMessage } from "@/components/chat/markdown-message";
 import { analysisRecordToChatMessages, type AnalysisRecord } from "@/lib/analysis-format";
 import { pickThreeRandomFromPool } from "@/lib/chat-suggestion-prompts";
+import {
+  fileToJpegDataUrl,
+  isLikelySupportedImage,
+  jpegBase64FromDataUrl,
+} from "@/lib/image-for-analysis";
 import { getBrowserSupabase } from "@/lib/supabase";
 
 type Message = {
@@ -95,15 +100,6 @@ async function fetchHistoryEntries(): Promise<HistoryEntry[]> {
   ].sort((a, b) => b.sortTime - a.sortTime);
 
   return merged.slice(0, 35);
-}
-
-function readFileAsDataURL(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error ?? new Error("read failed"));
-    reader.readAsDataURL(file);
-  });
 }
 
 export function AiChatPanel({ onRequireLogin, initialConversationId = null }: AiChatPanelProps) {
@@ -375,8 +371,15 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
     const userText = caption || (selectedFile ? "Skin photo for analysis." : "Analyze this uploaded skin image.");
 
     let outgoingImageSrc: string | undefined;
+    let imageBase64: string | undefined;
     if (selectedFile) {
-      outgoingImageSrc = await readFileAsDataURL(selectedFile);
+      try {
+        outgoingImageSrc = await fileToJpegDataUrl(selectedFile);
+        imageBase64 = jpegBase64FromDataUrl(outgoingImageSrc);
+      } catch (prepErr) {
+        setError(prepErr instanceof Error ? prepErr.message : "Could not prepare this image.");
+        return;
+      }
     }
 
     setMessages((prev) => [...prev, { role: "user", text: displayLine, imageSrc: outgoingImageSrc }]);
@@ -385,9 +388,7 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
     setError(null);
 
     try {
-      if (selectedFile) {
-        const dataUrl = outgoingImageSrc!;
-        const imageBase64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : "";
+      if (selectedFile && imageBase64) {
         const analyzeResponse = await fetch("/api/analyze-skin", {
           method: "POST",
           headers: {
@@ -408,10 +409,14 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
 
         if (!analyzeResponse.ok || !analyzePayload.assistantMarkdown) {
           setMessages((prev) => prev.slice(0, -1));
-          setError(
+          const raw =
             typeof analyzePayload.error === "string"
               ? analyzePayload.error
-              : "Failed to analyze image. Please try another photo.",
+              : "Failed to analyze image. Please try another photo.";
+          setError(
+            /unsupported image/i.test(raw)
+              ? "That photo format isn’t supported. Use PNG, JPEG, GIF, or WebP."
+              : raw,
           );
           return;
         }
@@ -457,7 +462,17 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
   };
 
   const onPickFile = (event: ChangeEvent<HTMLInputElement>) => {
-    setSelectedFile(event.target.files?.[0] ?? null);
+    const file = event.target.files?.[0] ?? null;
+    if (file && !isLikelySupportedImage(file)) {
+      setSelectedFile(null);
+      if (uploadRef.current) uploadRef.current.value = "";
+      setError(
+        "That photo format isn’t supported. Use PNG, JPEG, GIF, or WebP (on iPhone: Settings → Camera → Formats → Most Compatible).",
+      );
+      return;
+    }
+    setError(null);
+    setSelectedFile(file);
   };
 
   /** Must stay synchronous after tap — iOS Safari blocks file input if opened after `await`. */
@@ -672,7 +687,15 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
                 </span>
               </button>
             </div>
-            <input ref={uploadRef} type="file" accept="image/*" className="sr-only" aria-hidden tabIndex={-1} onChange={onPickFile} />
+            <input
+              ref={uploadRef}
+              type="file"
+              accept="image/png,image/jpeg,image/jpg,image/gif,image/webp,.png,.jpg,.jpeg,.gif,.webp"
+              className="sr-only"
+              aria-hidden
+              tabIndex={-1}
+              onChange={onPickFile}
+            />
           </form>
         </div>
       </div>

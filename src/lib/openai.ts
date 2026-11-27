@@ -53,13 +53,50 @@ export function formatSkinAnalysisMarkdown(
   return lines.join("\n");
 }
 
+function mimeFromBase64Prefix(base64: string): "image/jpeg" | "image/png" | "image/gif" | "image/webp" | null {
+  try {
+    const head = Buffer.from(base64.slice(0, 64), "base64");
+    if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return "image/jpeg";
+    if (head.length >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) {
+      return "image/png";
+    }
+    if (head.length >= 6 && head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46) return "image/gif";
+    if (
+      head.length >= 12 &&
+      head[0] === 0x52 &&
+      head[1] === 0x49 &&
+      head[2] === 0x46 &&
+      head[3] === 0x46 &&
+      head[8] === 0x57 &&
+      head[9] === 0x45 &&
+      head[10] === 0x42 &&
+      head[11] === 0x50
+    ) {
+      return "image/webp";
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function resolveVisionImageUrl(input: { imageBase64?: string; imageUrl?: string }): string {
+  if (input.imageUrl) return input.imageUrl;
+  const raw = input.imageBase64?.trim();
+  if (!raw) throw new Error("Provide imageBase64 or imageUrl");
+  if (raw.startsWith("data:image/")) return raw;
+
+  const mime = mimeFromBase64Prefix(raw) ?? "image/jpeg";
+  return `data:${mime};base64,${raw}`;
+}
+
 export async function analyzeSkinImage(input: {
   imageBase64?: string;
   imageUrl?: string;
   userNotes?: string;
 }) {
   const client = getOpenAiClient();
-  const imageUrl = input.imageUrl ?? `data:image/jpeg;base64,${input.imageBase64}`;
+  const imageUrl = resolveVisionImageUrl(input);
   const notes = input.userNotes?.trim();
   const visionPrompt = notes
     ? `Analyze this skin photo for visible concerns. The user added this context—take it into account: ${notes}`

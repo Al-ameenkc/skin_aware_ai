@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { AnalysisResult } from "@/components/analysis-result";
+import { fileToJpegDataUrl, jpegBase64FromDataUrl } from "@/lib/image-for-analysis";
 import { getBrowserSupabase } from "@/lib/supabase";
 import type { ConditionConfidence, RecommendationSet } from "@/lib/types";
 
@@ -24,41 +25,46 @@ export function UploadForm() {
     setError(null);
     setResult(null);
 
-    const fileData = await file.arrayBuffer();
-    const bytes = new Uint8Array(fileData);
-    let binary = "";
-    bytes.forEach((byte) => {
-      binary += String.fromCharCode(byte);
-    });
-    const imageBase64 = btoa(binary);
-    const supabase = getBrowserSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
+    try {
+      const dataUrl = await fileToJpegDataUrl(file);
+      const imageBase64 = jpegBase64FromDataUrl(dataUrl);
+      const supabase = getBrowserSupabase();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
 
-    if (!session) {
+      if (!session) {
+        setLoading(false);
+        setError("Please sign in first.");
+        return;
+      }
+
+      const response = await fetch("/api/analyze-skin", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ imageBase64 }),
+      });
+
+      const payload = (await response.json()) as AnalysisApiResponse;
       setLoading(false);
-      setError("Please sign in first.");
-      return;
+
+      if (!response.ok) {
+        const raw = payload.error ?? "Failed to analyze image";
+        setError(
+          /unsupported image/i.test(raw)
+            ? "That photo format isn’t supported. Use PNG, JPEG, GIF, or WebP."
+            : raw,
+        );
+        return;
+      }
+      setResult(payload);
+    } catch (err) {
+      setLoading(false);
+      setError(err instanceof Error ? err.message : "Could not prepare this image.");
     }
-
-    const response = await fetch("/api/analyze-skin", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.access_token}`,
-      },
-      body: JSON.stringify({ imageBase64 }),
-    });
-
-    const payload = (await response.json()) as AnalysisApiResponse;
-    setLoading(false);
-
-    if (!response.ok) {
-      setError(payload.error ?? "Failed to analyze image");
-      return;
-    }
-    setResult(payload);
   };
 
   return (
@@ -68,7 +74,7 @@ export function UploadForm() {
         <p className="mt-2 text-sm text-[#6a4a50]">Use a clear, well-lit face image for better confidence scores.</p>
         <input
           type="file"
-          accept="image/*"
+          accept="image/png,image/jpeg,image/jpg,image/gif,image/webp,.png,.jpg,.jpeg,.gif,.webp"
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
           className="mt-4 w-full rounded-xl border border-white/60 bg-white/70 px-4 py-3 transition duration-200 hover:border-[#e8c4d0] hover:bg-white"
         />

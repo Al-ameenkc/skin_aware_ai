@@ -6,12 +6,28 @@ import { conversationTitleFromMessage } from "@/lib/conversation-title";
 import { getSupabaseForUser } from "@/lib/supabase";
 import { analyzeSchema } from "@/lib/validators";
 
+function mimeFromBase64Prefix(base64: string): string {
+  try {
+    const head = Buffer.from(base64.slice(0, 64), "base64");
+    if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return "image/jpeg";
+    if (head.length >= 8 && head[0] === 0x89 && head[1] === 0x50) return "image/png";
+    if (head.length >= 6 && head[0] === 0x47 && head[1] === 0x49) return "image/gif";
+    if (head.length >= 12 && head[0] === 0x52 && head[8] === 0x57) return "image/webp";
+  } catch {
+    /* ignore */
+  }
+  return "image/jpeg";
+}
+
 function persistedAnalysisImageUrl(payload: {
   imageBase64?: string;
   imageUrl?: string;
 }): string {
   if (payload.imageUrl) return payload.imageUrl;
-  if (payload.imageBase64) return `data:image/jpeg;base64,${payload.imageBase64}`;
+  if (payload.imageBase64?.startsWith("data:image/")) return payload.imageBase64;
+  if (payload.imageBase64) {
+    return `data:${mimeFromBase64Prefix(payload.imageBase64)};base64,${payload.imageBase64}`;
+  }
   return "uploaded-via-base64";
 }
 
