@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import type { ConditionConfidence, RecommendationSet } from "@/lib/types";
+import type { RecommendationSet, SkinAnalysisResult } from "@/lib/types";
 import { skinResponseSchema } from "@/lib/validators";
 
 function getOpenAiClient() {
@@ -33,37 +33,56 @@ function parseJsonFromModelText(raw: string): unknown {
 }
 
 export function formatSkinAnalysisMarkdown(
-  summary: string,
-  conditions: ConditionConfidence[],
+  analysis: Pick<SkinAnalysisResult, "isSkin" | "bodyArea" | "summary" | "conditions" | "recommendations">,
   recommendations?: RecommendationSet,
 ): string {
-  const lines = [
-    "🌸 **Skin check overview**",
-    "",
-    summary,
-    "",
-    "**Detected concerns:**",
-    "",
-    ...conditions.map(
-      (c) =>
-        `- **${c.condition}** (${Math.round(c.confidence * 100)}%, ${c.severity}) — ${c.notes}`,
-    ),
-    "",
-  ];
+  const rec = recommendations ?? analysis.recommendations;
+  const lines = ["🌸 **Skin check overview**", ""];
 
-  if (recommendations?.morning.length) {
+  if (analysis.bodyArea) {
+    lines.push(`**Area in photo:** ${analysis.bodyArea}`);
+    lines.push("");
+  }
+
+  lines.push(analysis.summary);
+  lines.push("");
+
+  if (!analysis.isSkin) {
+    lines.push(
+      "I don’t see clear human skin to assess here, so I’m not inventing concerns or a skincare routine.",
+    );
+    lines.push("");
+    lines.push("> **Remember:** This is guidance only, not a medical diagnosis.");
+    return lines.join("\n");
+  }
+
+  if (analysis.conditions.length) {
+    lines.push("**What I can see:**");
+    lines.push("");
+    for (const c of analysis.conditions) {
+      lines.push(
+        `- **${c.condition}** (${Math.round(c.confidence * 100)}%, ${c.severity}) — ${c.notes}`,
+      );
+    }
+    lines.push("");
+  } else {
+    lines.push("**What I can see:** No clear skin concerns stand out from this photo.");
+    lines.push("");
+  }
+
+  if (rec.morning.length) {
     lines.push("**Morning**");
-    lines.push(...recommendations.morning.map((step) => `- ${step}`));
+    lines.push(...rec.morning.map((step) => `- ${step}`));
     lines.push("");
   }
-  if (recommendations?.evening.length) {
+  if (rec.evening.length) {
     lines.push("**Evening**");
-    lines.push(...recommendations.evening.map((step) => `- ${step}`));
+    lines.push(...rec.evening.map((step) => `- ${step}`));
     lines.push("");
   }
-  if (recommendations?.caution.length) {
+  if (rec.caution.length) {
     lines.push("> **Note:**");
-    lines.push(...recommendations.caution.map((note) => `> ${note}`));
+    lines.push(...rec.caution.map((note) => `> ${note}`));
     lines.push("");
   }
 
@@ -112,13 +131,13 @@ export async function analyzeSkinImage(input: {
   imageBase64?: string;
   imageUrl?: string;
   userNotes?: string;
-}) {
+}): Promise<SkinAnalysisResult> {
   const client = getOpenAiClient();
   const imageUrl = resolveVisionImageUrl(input);
   const notes = input.userNotes?.trim();
   const visionPrompt = notes
-    ? `Analyze this skin photo for visible concerns. The user added this context—take it into account: ${notes}`
-    : "Analyze this skin photo for visible concerns.";
+    ? `Describe only what is actually visible in this photo (any body area is fine: face, hand, arm, leg, back, ear, scalp, etc.). User note: ${notes}`
+    : "Describe only what is actually visible in this photo. The subject may be any body area (face, hand, arm, leg, back, ear, scalp, torso, etc.).";
 
   const completion = await client.chat.completions.create({
     model: "gpt-4o-mini",
@@ -126,9 +145,18 @@ export async function analyzeSkinImage(input: {
     messages: [
       {
         role: "system",
-        content: `You are a skincare image assistant. Reply with ONLY valid JSON (no markdown fence) matching this shape:
-{"conditions":[{"condition":"acne"|"dryness"|"hyperpigmentation"|"sensitivity"|"oiliness","confidence":number 0-1,"severity":"low"|"moderate"|"high","notes":"string at least 5 chars"}],"summary":"string at least 20 chars"}
-Include 1-5 conditions you can justify from the image. Never claim a medical diagnosis.`,
+        content: `You are an honest skin-photo observer for a wellness app—not a doctor.
+
+Reply with ONLY valid JSON matching:
+{"is_skin":boolean,"body_area":string,"summary":string at least 20 chars,"conditions":[{"condition":string,"confidence":number 0-1,"severity":"low"|"moderate"|"high","notes":string at least 5 chars}],"recommendations":{"morning":string[],"evening":string[],"caution":string[]}}
+
+Rules:
+- Be genuine. Only report what you can see. Never invent acne, oiliness, dryness, or other concerns without clear visual evidence.
+- Photos may show face, hands, arms, legs, back, ears, scalp, neck, chest, or other skin—identify body_area as best you can (e.g. "left hand", "cheek", "shin", "unknown skin area").
+- If the image is not human skin, is too blurry/dark, or you cannot assess skin: set is_skin=false, conditions=[], recommendations morning/evening/caution all [], and explain honestly in summary what you see instead.
+- conditions may be empty when skin looks clear or nothing specific is visible. Use plain labels grounded in the photo (e.g. "redness", "dry patches", "bumps", "uneven tone")—not forced categories.
+- recommendations.morning / evening: ONLY when is_skin=true AND there are real visible concerns that gentle skincare guidance would help. Tailor steps to the body area. If no routine is warranted, use [].
+- Never claim a medical diagnosis. Prefer uncertainty over fabrication.`,
       },
       {
         role: "user",
@@ -141,16 +169,27 @@ Include 1-5 conditions you can justify from the image. Never claim a medical dia
         ],
       },
     ],
-    max_tokens: 800,
+    max_tokens: 1600,
   });
 
   const rawText = completion.choices[0]?.message?.content;
   if (!rawText) throw new Error("Empty model response for skin analysis");
 
-  const parsed = parseJsonFromModelText(rawText);
-  return skinResponseSchema.parse(parsed) as {
-    conditions: ConditionConfidence[];
-    summary: string;
+  const parsed = skinResponseSchema.parse(parseJsonFromModelText(rawText));
+  const recommendations: RecommendationSet = parsed.is_skin
+    ? {
+        morning: parsed.recommendations.morning,
+        evening: parsed.recommendations.evening,
+        caution: parsed.recommendations.caution,
+      }
+    : { morning: [], evening: [], caution: [] };
+
+  return {
+    isSkin: parsed.is_skin,
+    bodyArea: parsed.body_area,
+    summary: parsed.summary,
+    conditions: parsed.is_skin ? parsed.conditions : [],
+    recommendations,
   };
 }
 
@@ -166,6 +205,8 @@ export async function getSkincareChatReply(
       {
         role: "system",
         content: `You are Skin Aware AI, a warm skincare guide. ${profileHint}
+
+Be honest and grounded. Do not invent skin concerns, diagnoses, or routines that are not supported by the user’s message or analysis context. If something is unclear or not skin-related, say so.
 
 Always answer in **GitHub-flavored Markdown**:
 - Start the first line with a single 🌸 when giving a friendly tip or overview.

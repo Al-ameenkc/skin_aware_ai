@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { analyzeSkinImage, formatSkinAnalysisMarkdown } from "@/lib/openai";
-import { buildRecommendations } from "@/lib/recommendation-engine";
+import { finalizeRecommendations } from "@/lib/recommendation-engine";
 import { getAccessToken, requireUser } from "@/lib/auth";
 import { conversationTitleFromMessage } from "@/lib/conversation-title";
 import { getSupabaseForUser } from "@/lib/supabase";
@@ -44,10 +44,13 @@ export async function POST(request: NextRequest) {
       imageUrl: payload.imageUrl,
       userNotes: payload.userNotes,
     });
-    const recommendations = buildRecommendations(result.conditions, payload.profileContext);
+    const recommendations = finalizeRecommendations(result, payload.profileContext);
     const supabase = getSupabaseForUser(token);
 
     const imageUrlForRow = persistedAnalysisImageUrl(payload);
+    const summaryForStore = result.isSkin
+      ? `${result.summary}${result.bodyArea ? ` (area: ${result.bodyArea})` : ""}`
+      : result.summary;
 
     const { data: analysis, error: analysisError } = await supabase
       .from("analyses")
@@ -59,7 +62,7 @@ export async function POST(request: NextRequest) {
           acc[item.condition] = item.confidence;
           return acc;
         }, {}),
-        raw_model_output: result.summary,
+        raw_model_output: summaryForStore,
       })
       .select("id")
       .single();
@@ -79,11 +82,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: recommendationError.message }, { status: 500 });
     }
 
-    const assistantMarkdown = formatSkinAnalysisMarkdown(
-      result.summary,
-      result.conditions,
-      recommendations,
-    );
+    const assistantMarkdown = formatSkinAnalysisMarkdown(result, recommendations);
 
     const userLine = payload.userNotes?.trim() || "Skin photo for analysis.";
 
@@ -130,6 +129,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       analysisId: analysis.id,
       conversationId,
+      isSkin: result.isSkin,
+      bodyArea: result.bodyArea,
       conditions: result.conditions,
       confidence: result.conditions.reduce<Record<string, number>>((acc, item) => {
         acc[item.condition] = item.confidence;

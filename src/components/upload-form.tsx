@@ -10,6 +10,8 @@ type AnalysisApiResponse = {
   conditions: ConditionConfidence[];
   recommendations: RecommendationSet;
   disclaimer: string;
+  isSkin?: boolean;
+  bodyArea?: string;
   error?: string;
 };
 
@@ -89,7 +91,15 @@ export function UploadForm() {
         {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
       </div>
 
-      {result && <AnalysisResult {...result} />}
+      {result && (
+        <AnalysisResult
+          conditions={result.conditions}
+          recommendations={result.recommendations}
+          disclaimer={result.disclaimer}
+          isSkin={result.isSkin}
+          bodyArea={result.bodyArea}
+        />
+      )}
     </section>
   );
 }

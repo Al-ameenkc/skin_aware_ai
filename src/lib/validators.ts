@@ -27,16 +27,31 @@ export const chatSchema = z.object({
   conversationId: z.string().uuid().optional(),
 });
 
+const recommendationSetSchema = z.object({
+  morning: z.array(z.string()).default([]),
+  evening: z.array(z.string()).default([]),
+  caution: z.array(z.string()).default([]),
+});
+
 export const skinResponseSchema = z.object({
-  conditions: z.array(
-    z.object({
-      condition: z.enum(["acne", "dryness", "hyperpigmentation", "sensitivity", "oiliness"]),
-      confidence: z.number().min(0).max(1),
-      severity: z.enum(["low", "moderate", "high"]),
-      notes: z.string().min(5),
-    }),
-  ),
+  is_skin: z.boolean(),
+  body_area: z.string().min(2),
   summary: z.string().min(20),
+  conditions: z
+    .array(
+      z.object({
+        condition: z.string().min(2),
+        confidence: z.number().min(0).max(1),
+        severity: z.enum(["low", "moderate", "high"]),
+        notes: z.string().min(5),
+      }),
+    )
+    .default([]),
+  recommendations: recommendationSetSchema.default({
+    morning: [],
+    evening: [],
+    caution: [],
+  }),
 });
 
 export const profilePatchSchema = z.object({
