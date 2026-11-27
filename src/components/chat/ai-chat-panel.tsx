@@ -415,7 +415,7 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
               : "Failed to analyze image. Please try another photo.";
           setError(
             /unsupported image/i.test(raw)
-              ? "That photo format isn’t supported. Use PNG, JPEG, GIF, or WebP."
+              ? "Couldn’t use that photo. Try again, or export it as JPEG/PNG."
               : raw,
           );
           return;
@@ -466,9 +466,7 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
     if (file && !isLikelySupportedImage(file)) {
       setSelectedFile(null);
       if (uploadRef.current) uploadRef.current.value = "";
-      setError(
-        "That photo format isn’t supported. Use PNG, JPEG, GIF, or WebP (on iPhone: Settings → Camera → Formats → Most Compatible).",
-      );
+      setError("Please choose an image file (JPEG, PNG, HEIC, WebP, etc.).");
       return;
     }
     setError(null);
@@ -690,7 +688,7 @@ export function AiChatPanel({ onRequireLogin, initialConversationId = null }: Ai
             <input
               ref={uploadRef}
               type="file"
-              accept="image/png,image/jpeg,image/jpg,image/gif,image/webp,.png,.jpg,.jpeg,.gif,.webp"
+              accept="image/*,.heic,.heif,image/heic,image/heif"
               className="sr-only"
               aria-hidden
               tabIndex={-1}

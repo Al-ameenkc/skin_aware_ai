@@ -1,14 +1,31 @@
-const SUPPORTED = new Set(["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp"]);
+const HEIC_TYPES = new Set(["image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"]);
 
-/** Convert any browser-decodable image to a JPEG data URL OpenAI accepts. */
-export async function fileToJpegDataUrl(file: File): Promise<string> {
+function looksLikeHeic(file: File): boolean {
+  const type = (file.type || "").toLowerCase();
+  if (HEIC_TYPES.has(type)) return true;
+  return /\.hei[cf]$/i.test(file.name);
+}
+
+async function heicToJpegBlob(file: Blob): Promise<Blob> {
+  const heic2any = (await import("heic2any")).default;
+  const converted = await heic2any({
+    blob: file,
+    toType: "image/jpeg",
+    quality: 0.92,
+  });
+  const blob = Array.isArray(converted) ? converted[0] : converted;
+  if (!(blob instanceof Blob)) {
+    throw new Error("Could not convert HEIC photo. Try exporting it as JPEG.");
+  }
+  return blob;
+}
+
+async function blobToJpegDataUrl(source: Blob): Promise<string> {
   let bitmap: ImageBitmap;
   try {
-    bitmap = await createImageBitmap(file);
+    bitmap = await createImageBitmap(source);
   } catch {
-    throw new Error(
-      "This image format isn’t supported. Please use PNG, JPEG, GIF, or WebP (iPhone: set Camera to Most Compatible).",
-    );
+    throw new Error("Could not read this image. Try another photo or export it as JPEG/PNG.");
   }
 
   const maxEdge = 2048;
@@ -34,11 +51,40 @@ export async function fileToJpegDataUrl(file: File): Promise<string> {
   return dataUrl;
 }
 
+/** Convert any common photo (including HEIC/HEIF) to a JPEG data URL OpenAI accepts. */
+export async function fileToJpegDataUrl(file: File): Promise<string> {
+  if (file.type && !file.type.startsWith("image/") && !looksLikeHeic(file)) {
+    throw new Error("Please upload an image file.");
+  }
+
+  const tryNative = () => blobToJpegDataUrl(file);
+  const tryHeic = async () => blobToJpegDataUrl(await heicToJpegBlob(file));
+
+  if (looksLikeHeic(file)) {
+    try {
+      return await tryHeic();
+    } catch {
+      // Safari can often decode HEIC natively.
+      return await tryNative();
+    }
+  }
+
+  try {
+    return await tryNative();
+  } catch (nativeErr) {
+    // Mislabelled HEIC (empty type / wrong mime) — attempt converter once.
+    try {
+      return await tryHeic();
+    } catch {
+      throw nativeErr;
+    }
+  }
+}
+
+/** Accept any image picker result; conversion handles HEIC and other formats. */
 export function isLikelySupportedImage(file: File): boolean {
-  if (file.type && SUPPORTED.has(file.type.toLowerCase())) return true;
-  // Some mobile browsers omit type; extension is a weak hint only.
-  const name = file.name.toLowerCase();
-  return /\.(png|jpe?g|gif|webp)$/.test(name) || !file.type;
+  if (!file.type || file.type.startsWith("image/")) return true;
+  return /\.(png|jpe?g|gif|webp|hei[cf]|avif|bmp|tiff?)$/i.test(file.name);
 }
 
 export function jpegBase64FromDataUrl(dataUrl: string): string {

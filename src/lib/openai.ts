@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import type { ConditionConfidence } from "@/lib/types";
+import type { ConditionConfidence, RecommendationSet } from "@/lib/types";
 import { skinResponseSchema } from "@/lib/validators";
 
 function getOpenAiClient() {
@@ -35,21 +35,39 @@ function parseJsonFromModelText(raw: string): unknown {
 export function formatSkinAnalysisMarkdown(
   summary: string,
   conditions: ConditionConfidence[],
+  recommendations?: RecommendationSet,
 ): string {
   const lines = [
     "🌸 **Skin check overview**",
     "",
     summary,
     "",
-    "**What we’re seeing:**",
+    "**Detected concerns:**",
     "",
     ...conditions.map(
       (c) =>
-        `- **${c.condition}** — *${Math.round(c.confidence * 100)}% confidence*, ${c.severity} severity — ${c.notes}`,
+        `- **${c.condition}** (${Math.round(c.confidence * 100)}%, ${c.severity}) — ${c.notes}`,
     ),
     "",
-    "> **Remember:** This is guidance only, not a medical diagnosis.",
   ];
+
+  if (recommendations?.morning.length) {
+    lines.push("**Morning**");
+    lines.push(...recommendations.morning.map((step) => `- ${step}`));
+    lines.push("");
+  }
+  if (recommendations?.evening.length) {
+    lines.push("**Evening**");
+    lines.push(...recommendations.evening.map((step) => `- ${step}`));
+    lines.push("");
+  }
+  if (recommendations?.caution.length) {
+    lines.push("> **Note:**");
+    lines.push(...recommendations.caution.map((note) => `> ${note}`));
+    lines.push("");
+  }
+
+  lines.push("> **Remember:** This is guidance only, not a medical diagnosis.");
   return lines.join("\n");
 }
 
@@ -164,10 +182,15 @@ Context from the user’s latest analysis or chat (may be empty): ${context}`,
         content: message,
       },
     ],
-    max_tokens: 1200,
+    // Long routines + markdown often exceeded 1200 and stopped mid-sentence.
+    max_tokens: 4096,
   });
 
-  const text = completion.choices[0]?.message?.content;
+  const choice = completion.choices[0];
+  const text = choice?.message?.content;
   if (!text) throw new Error("Empty chat response");
+  if (choice.finish_reason === "length") {
+    return `${text.trim()}\n\n> *(Reply was still long—ask me to continue if you need the rest.)*`;
+  }
   return text.trim();
 }

@@ -55,7 +55,7 @@ export function UploadForm() {
         const raw = payload.error ?? "Failed to analyze image";
         setError(
           /unsupported image/i.test(raw)
-            ? "That photo format isn’t supported. Use PNG, JPEG, GIF, or WebP."
+            ? "Couldn’t use that photo. Try again, or export it as JPEG/PNG."
             : raw,
         );
         return;
@@ -74,7 +74,7 @@ export function UploadForm() {
         <p className="mt-2 text-sm text-[#6a4a50]">Use a clear, well-lit face image for better confidence scores.</p>
         <input
           type="file"
-          accept="image/png,image/jpeg,image/jpg,image/gif,image/webp,.png,.jpg,.jpeg,.gif,.webp"
+          accept="image/*,.heic,.heif,image/heic,image/heif"
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
           className="mt-4 w-full rounded-xl border border-white/60 bg-white/70 px-4 py-3 transition duration-200 hover:border-[#e8c4d0] hover:bg-white"
         />

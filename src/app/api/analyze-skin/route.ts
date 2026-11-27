@@ -79,7 +79,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: recommendationError.message }, { status: 500 });
     }
 
-    const assistantMarkdown = formatSkinAnalysisMarkdown(result.summary, result.conditions);
+    const assistantMarkdown = formatSkinAnalysisMarkdown(
+      result.summary,
+      result.conditions,
+      recommendations,
+    );
 
     const userLine = payload.userNotes?.trim() || "Skin photo for analysis.";
 
